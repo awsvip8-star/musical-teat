@@ -27,7 +27,15 @@ STRING_SESSION = "1AZWarzsBu7nmaw1ZSZcrM9xyj-pzUPry-SNYE3PuujZwt2DJgi1Mj3VCXemjr
 
 # ✅ NAYI FAST API
 API_BASE = "https://api.shrutibots.in/download"
-API_KEY = "ShrutiBotsEpvZq74aeatZJUTr5qmH"
+
+# ✅ DONO API KEYS YAHAN ADD KI HAIN
+API_KEYS = [
+    "ShrutiBotsEpvZq74aeatZJUTr5qmH",
+    "ShrutiBotsvnbmPhokrTnecORc4gNh"
+]
+
+# ✅ API KEY INDEX (Fallback ke liye)
+current_key_index = 0
 
 MONGODB_URI = "mongodb+srv://nikilsaxena843_db_user:3gF2wyT4IjsFt0cY@vipbot.puv6gfk.mongodb.net/?appName=vipbot"
 
@@ -51,36 +59,62 @@ def extract_video_id(url):
 # 🔧 HELPER FUNCTIONS
 # ==========================================
 async def download_file_to_disk(url, filepath):
-    api_url = f"{API_BASE}?url={url}&type=audio&api_key={API_KEY}"
-    headers = {"User-Agent": "Mozilla/5.0"}
+    global current_key_index
     
-    async with aiohttp.ClientSession() as session:
-        async with session.get(api_url, headers=headers, timeout=120) as resp:
-            if resp.status != 200:
-                raise Exception(f"API Error: HTTP {resp.status}")
+    # ✅ Fallback System: Dono keys try karega
+    keys_to_try = [API_KEYS[current_key_index], API_KEYS[(current_key_index + 1) % len(API_KEYS)]]
+    
+    last_error = None
+    for key in keys_to_try:
+        api_url = f"{API_BASE}?url={url}&type=audio&api_key={key}"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(api_url, headers=headers, timeout=120) as resp:
+                    if resp.status == 429 or resp.status == 403:
+                        # Limit khatam, next key try karo
+                        print(f"⚠️ Key limit reached ({key[-4:]}), trying next key...")
+                        last_error = f"Limit reached for key ending {key[-4:]}"
+                        continue
+                    
+                    if resp.status != 200:
+                        raise Exception(f"API Error: HTTP {resp.status}")
 
-            content_type = resp.headers.get("Content-Type", "").lower()
+                    content_type = resp.headers.get("Content-Type", "").lower()
 
-            if "application/json" in content_type:
-                data = await resp.json()
-                dl_url = data.get("download_url") or data.get("link") or data.get("url")
-                if not dl_url:
-                    raise Exception("API se download link nahi mila.")
-                
-                async with session.get(dl_url, headers=headers) as file_resp:
-                    if file_resp.status != 200:
-                        raise Exception(f"File Download Failed: {file_resp.status}")
-                    with open(filepath, "wb") as f:
-                        while True:
-                            chunk = await file_resp.content.read(2 * 1024 * 1024)
-                            if not chunk: break
-                            f.write(chunk)
-            else:
-                with open(filepath, "wb") as f:
-                    while True:
-                        chunk = await resp.content.read(2 * 1024 * 1024)
-                        if not chunk: break
-                        f.write(chunk)
+                    if "application/json" in content_type:
+                        data = await resp.json()
+                        dl_url = data.get("download_url") or data.get("link") or data.get("url")
+                        if not dl_url:
+                            raise Exception("API se download link nahi mila.")
+                        
+                        async with session.get(dl_url, headers=headers) as file_resp:
+                            if file_resp.status != 200:
+                                raise Exception(f"File Download Failed: {file_resp.status}")
+                            with open(filepath, "wb") as f:
+                                while True:
+                                    chunk = await file_resp.content.read(2 * 1024 * 1024)
+                                    if not chunk: break
+                                    f.write(chunk)
+                    else:
+                        with open(filepath, "wb") as f:
+                            while True:
+                                chunk = await resp.content.read(2 * 1024 * 1024)
+                                if not chunk: break
+                                f.write(chunk)
+                    
+                    # Success: Current key index ko update karo (Round Robin)
+                    current_key_index = (current_key_index + 1) % len(API_KEYS)
+                    return  # ✅ Success, exit function
+                    
+        except Exception as e:
+            last_error = str(e)
+            print(f"❌ Key {key[-4:]} failed: {e}")
+            continue
+    
+    # Agar dono keys fail ho gayi
+    raise Exception(f"Both API keys failed. Last error: {last_error}")
 
 async def is_already_uploaded(video_id):
     if uploaded_col is None: return False
@@ -121,7 +155,6 @@ async def process_queue():
     print("⚙️ Queue Worker Started...")
     while True:
         try:
-            # Queue se next item nikalega
             update, context, url, video_id, status_msg = await task_queue.get()
             
             print(f"🔄 Processing: {video_id}")
@@ -229,7 +262,6 @@ async def process_queue():
             finally:
                 if os.path.exists(audio_path):
                     os.remove(audio_path)
-                # ✅ FIX: task_done() ab hamesha exactly 1 baar call hoga
                 task_queue.task_done()
                 
         except asyncio.CancelledError:
@@ -268,7 +300,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         added_count += 1
         
         try:
-            # Queue Status Message
             status_msg = await update.message.reply_text(
                 f"⏳ **ADDED TO QUEUE**\n\n"
                 f"🆔 **ID:** `{video_id}`\n"
@@ -276,7 +307,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"⏱️ Jald hi download shuru hoga...", 
                 parse_mode="Markdown"
             )
-            # ✅ Queue me daal diya
             await task_queue.put((update, context, url, video_id, status_msg))
         except Exception as e:
             print(f"Error adding to queue: {e}")
@@ -306,7 +336,6 @@ async def main():
         return
     print("✅ Assistant Account Connected!")
 
-    # ✅ Start Queue Worker properly
     asyncio.create_task(process_queue())
 
     print("Starting Main Bot...")
@@ -319,8 +348,6 @@ async def main():
     await app.updater.start_polling(drop_pending_updates=True)
 
     print("🚀 Bot is Running (Queue Mode Active)...")
-    
-    # ✅ Keep Loop Alive
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
