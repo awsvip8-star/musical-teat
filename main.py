@@ -160,7 +160,7 @@ async def init_mongo():
 
     mongo = AsyncIOMotorClient(MONGODB_URI, serverSelectionTimeoutMS=20000)
     await mongo.admin.command("ping")
-    db = mongo["vipbot"]
+    db = mongo["VIP_SONG_STORAGE"]
     uploaded_col = db["uploaded_videos"]
     await uploaded_col.create_index("video_id", unique=True)
     print("MongoDB connected")
