@@ -9,6 +9,9 @@ from telethon.sessions import StringSession
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
+# ==========================================
+# 🛠️ CONFIGURATION
+# ==========================================
 BOT_TOKEN = "9273527108:AAEsE8CUnJUdvwHBhQOIbT_-GDLjwnMD9Ew"
 ADMIN_CHAT_ID = 7896737520
 
@@ -31,13 +34,20 @@ if not os.path.exists("downloads"):
 client = None
 uploaded_col = None
 
+# ==========================================
+# 📥 QUEUE SYSTEM
+# ==========================================
+task_queue = asyncio.Queue()
+
 def extract_video_id(url):
     pattern = r"(?:v=|youtu\.be/|/embed/|/shorts/)([0-9A-Za-z_-]{11})"
     match = re.search(pattern, url)
     return match.group(1) if match else None
 
+# ==========================================
+# 🔧 HELPER FUNCTIONS
+# ==========================================
 async def download_file_to_disk(url, filepath):
-    # API URL format
     api_url = f"{API_BASE}?url={url}&type=audio&api_key={API_KEY}"
     headers = {"User-Agent": "Mozilla/5.0"}
     
@@ -48,7 +58,6 @@ async def download_file_to_disk(url, filepath):
 
             content_type = resp.headers.get("Content-Type", "").lower()
 
-            # Agar API JSON de rahi hai (link ke sath)
             if "application/json" in content_type:
                 data = await resp.json()
                 dl_url = data.get("download_url") or data.get("link") or data.get("url")
@@ -60,17 +69,14 @@ async def download_file_to_disk(url, filepath):
                         raise Exception(f"File Download Failed: {file_resp.status}")
                     with open(filepath, "wb") as f:
                         while True:
-                            chunk = await file_resp.content.read(2 * 1024 * 1024) # 2MB chunks (Fast)
-                            if not chunk:
-                                break
+                            chunk = await file_resp.content.read(2 * 1024 * 1024)
+                            if not chunk: break
                             f.write(chunk)
-            # Agar API direct file de rahi hai
             else:
                 with open(filepath, "wb") as f:
                     while True:
                         chunk = await resp.content.read(2 * 1024 * 1024)
-                        if not chunk:
-                            break
+                        if not chunk: break
                         f.write(chunk)
 
 async def is_already_uploaded(video_id):
@@ -94,75 +100,149 @@ async def init_mongo():
     db = mongo["VIP_SONG_STORAGE"]
     uploaded_col = db["uploaded_videos"]
     await uploaded_col.create_index("video_id", unique=True)
-    print("MongoDB connected")
+    print("✅ MongoDB Connected")
 
+# ==========================================
+# ⚙️ BACKGROUND WORKER (Queue Processor)
+# ==========================================
+async def process_queue():
+    while True:
+        try:
+            update, context, url, video_id, status_msg = await task_queue.get()
+            audio_path = f"downloads/{video_id}.m4a"
+            
+            try:
+                # 1. Duplicate Check
+                if await is_already_uploaded(video_id):
+                    await status_msg.edit_text(
+                        f"⚠️ **ALREADY EXISTS**\n\n"
+                        f"🆔 **ID:** `{video_id}`\n"
+                        f"ℹ️ Ye gaana pehle hi upload ho chuka hai.\n"
+                        f"⏭️ Duplicate process skip kar diya gaya hai.", 
+                        parse_mode="Markdown"
+                    )
+                    task_queue.task_done()
+                    continue
+
+                # 2. Download Status
+                await status_msg.edit_text(
+                    f"⬇️ **DOWNLOADING...**\n\n"
+                    f"🆔 **ID:** `{video_id}`\n"
+                    f"⚡ **Server:** Fast API\n"
+                    f"⏳ Kripya pratiksha karein...", 
+                    parse_mode="Markdown"
+                )
+                
+                t0 = time.time()
+                await download_file_to_disk(url, audio_path)
+                t_dl = time.time() - t0
+                mb_audio = os.path.getsize(audio_path) / (1024 * 1024)
+
+                # 3. Upload Status
+                await status_msg.edit_text(
+                    f"📤 **UPLOADING TO CHANNEL...**\n\n"
+                    f"🆔 **ID:** `{video_id}`\n"
+                    f"📦 **Size:** {mb_audio:.1f} MB\n"
+                    f"⏳ File channel par bheji ja rahi hai...", 
+                    parse_mode="Markdown"
+                )
+                
+                t1 = time.time()
+                await client.send_file(
+                    entity=MP3_CHANNEL,
+                    file=audio_path,
+                    caption=f"`{video_id}`",
+                    parse_mode="markdown",
+                    force_document=False,
+                    supports_streaming=True,
+                )
+                t_up = time.time() - t1
+
+                # 4. Mark in DB
+                await mark_uploaded(video_id, {"audio_mb": mb_audio})
+
+                # 5. Premium Success Message
+                await status_msg.edit_text(
+                    f"✅ **SUCCESSFULLY UPLOADED!**\n\n"
+                    f"🆔 **Video ID:** `{video_id}`\n"
+                    f"📦 **Size:** {mb_audio:.1f} MB\n"
+                    f"⚡ **DL Speed:** {t_dl:.1f}s\n"
+                    f"📤 **UP Speed:** {t_up:.1f}s\n\n"
+                    f"🎵 **Audio channel par upload ho gaya hai!**",
+                    parse_mode="Markdown",
+                )
+
+            except Exception as e:
+                if os.path.exists(audio_path):
+                    os.remove(audio_path)
+                await status_msg.edit_text(
+                    f"❌ **FAILED!**\n\n"
+                    f"🆔 **ID:** `{video_id}`\n"
+                    f"⚠️ **Reason:**\n`{e}`", 
+                    parse_mode="Markdown"
+                )
+            
+            finally:
+                if os.path.exists(audio_path):
+                    os.remove(audio_path)
+                task_queue.task_done()
+                
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print(f"Queue Worker Error: {e}")
+            await asyncio.sleep(1)
+
+# ==========================================
+# 🤖 BOT HANDLERS
+# ==========================================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "Welcome!\n\n"
-        "Mujhe YouTube ka koi bhi link bhejo. Main uska Audio download karke MP3 Channel par upload kar dunga."
+        "👋 **Welcome to VIP Song Storage!**\n\n"
+        "Mujhe YouTube ka koi bhi link bhejo, main uska Audio download karke MP3 Channel par upload kar dunga.\n\n"
+        "💡 **Pro Tip:** Aap ek sath 5-10 links bhi bhej sakte ho, main ek-ek karke line by line sabko process karunga!",
+        parse_mode="Markdown"
     )
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    url = update.message.text.strip()
-    video_id = extract_video_id(url)
+    text = update.message.text.strip()
+    urls = re.findall(r'https?://\S+', text)
+    
+    if not urls:
+        urls = [text]
 
-    if not video_id:
-        await update.message.reply_text("Invalid YouTube Link! Sahi link bhejein.")
-        return
+    valid_links_added = False
 
-    status_msg = await update.message.reply_text(f"Processing started for ID: `{video_id}`...", parse_mode="Markdown")
-
-    try:
-        if await is_already_uploaded(video_id):
-            await status_msg.edit_text(
-                f"Already uploaded earlier.\nVideo ID: `{video_id}`\nDuplicate download/upload skipped.",
-                parse_mode="Markdown",
-            )
-            return
-    except Exception:
-        pass
-
-    audio_path = f"downloads/{video_id}.m4a"
-
-    try:
-        await status_msg.edit_text(f"⬇️ Downloading Audio via Fast API...")
+    for url in urls:
+        video_id = extract_video_id(url)
+        if not video_id:
+            continue
+            
+        valid_links_added = True
         
-        t0 = time.time()
-        await download_file_to_disk(url, audio_path)
-        t_audio = time.time() - t0
-        mb_audio = os.path.getsize(audio_path) / (1024 * 1024)
-
-        await status_msg.edit_text("📤 Uploading to MP3 Channel...")
-        t_a0 = time.time()
-        await client.send_file(
-            entity=MP3_CHANNEL,
-            file=audio_path,
-            caption=f"`{video_id}`",
-            parse_mode="markdown",
-            force_document=False,
-            supports_streaming=True,
+        # Queue Status Message
+        status_msg = await update.message.reply_text(
+            f"⏳ **ADDED TO QUEUE**\n\n"
+            f"🆔 **ID:** `{video_id}`\n"
+            f"📍 **Position:** Processing queue mein add ho gaya hai.\n"
+            f"⏱️ Jald hi download shuru hoga...", 
+            parse_mode="Markdown"
         )
-        t_a = time.time() - t_a0
+        
+        await task_queue.put((update, context, url, video_id, status_msg))
 
-        await mark_uploaded(video_id, {"audio_mb": mb_audio})
-
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-
-        await status_msg.edit_text(
-            f"✅ Success!\n\n"
-            f"🆔 Video ID: `{video_id}`\n"
-            f"⚡ API: ShrutiBots (Fast)\n"
-            f"Audio DL: {mb_audio:.1f}MB / {t_audio:.1f}s\n"
-            f"Audio UP: {t_a:.1f}s\n"
-            f"🎵 Audio uploaded to MP3 Channel",
-            parse_mode="Markdown",
+    # Agar galat link bheja gaya ho
+    if not valid_links_added:
+        await update.message.reply_text(
+            "❌ **INVALID LINK!**\n\n"
+            "Kripya YouTube ka sahi link bhejein.\n"
+            "Example: `https://youtu.be/CEbB9kdu8ng`",
+            parse_mode="Markdown"
         )
-    except Exception as e:
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-        await status_msg.edit_text(f"❌ Error Occurred\n\nReason:\n`{e}`", parse_mode="Markdown")
 
+# ==========================================
+# ▶️ MAIN RUNNER
+# ==========================================
 async def main():
     global client
 
@@ -170,15 +250,18 @@ async def main():
     try:
         await init_mongo()
     except Exception as e:
-        print("MongoDB failed:", e)
+        print("MongoDB failed, duplicate check off:", e)
 
     print("Starting Assistant Account (Telethon)...")
     client = TelegramClient(StringSession(STRING_SESSION), API_ID, API_HASH)
     await client.connect()
     if not await client.is_user_authorized():
-        print("Invalid String Session! Please check the session.")
+        print("Invalid String Session!")
         return
-    print("Assistant Account Connected Successfully!")
+    print("✅ Assistant Account Connected!")
+
+    asyncio.create_task(process_queue())
+    print("✅ Queue Worker Started!")
 
     print("Starting Main Bot...")
     app = Application.builder().token(BOT_TOKEN).build()
@@ -189,7 +272,7 @@ async def main():
     await app.start()
     await app.updater.start_polling(drop_pending_updates=True)
 
-    print("Bot is Running (New Fast API Mode)...")
+    print("🚀 Bot is Running (Queue Mode Active)...")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
