@@ -12,8 +12,8 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 BOT_TOKEN = "9273527108:AAEsE8CUnJUdvwHBhQOIbT_-GDLjwnMD9Ew"
 ADMIN_CHAT_ID = 7896737520
 
+# ✅ Sirf MP3 Channel rakha hai
 MP3_CHANNEL = -1006098116015
-MP4_CHANNEL = -1005821854292
 
 API_ID = 30739551
 API_HASH = "275fc5794aa002123b405b27aa74afbe"
@@ -85,45 +85,37 @@ async def download_file_to_disk(url, filepath, api_key, file_type):
                         f.write(chunk)
 
 
-async def download_pair_same_key(url, audio_path, video_path):
+# ✅ Sirf Audio download karne ka function
+async def download_audio_only(url, audio_path):
     start_key = await pick_key_for_request()
     start_i = API_KEYS.index(start_key)
     order = API_KEYS[start_i:] + API_KEYS[:start_i]
     errors = []
 
     for key in order:
-        for p in (audio_path, video_path):
-            if os.path.exists(p):
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
+        if os.path.exists(audio_path):
+            try:
+                os.remove(audio_path)
+            except Exception:
+                pass
         try:
             t0 = time.time()
             await download_file_to_disk(url, audio_path, key, "audio")
             t_audio = time.time() - t0
             mb_audio = os.path.getsize(audio_path) / (1024 * 1024)
 
-            t1 = time.time()
-            await download_file_to_disk(url, video_path, key, "video")
-            t_video = time.time() - t1
-            mb_video = os.path.getsize(video_path) / (1024 * 1024)
-
             return {
                 "key": key,
                 "audio_mb": mb_audio,
                 "audio_t": t_audio,
-                "video_mb": mb_video,
-                "video_t": t_video,
             }
         except Exception as e:
             errors.append(str(e))
-            for p in (audio_path, video_path):
-                if os.path.exists(p):
-                    try:
-                        os.remove(p)
-                    except Exception:
-                        pass
+            if os.path.exists(audio_path):
+                try:
+                    os.remove(audio_path)
+                except Exception:
+                    pass
             continue
 
     raise Exception("All keys failed: " + " | ".join(errors[:3]))
@@ -147,7 +139,6 @@ async def mark_uploaded(video_id, meta):
                 "uploaded_at": time.time(),
                 "key_used": meta.get("key_suffix"),
                 "audio_mb": meta.get("audio_mb"),
-                "video_mb": meta.get("video_mb"),
             }
         },
         upsert=True,
@@ -169,8 +160,7 @@ async def init_mongo():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Welcome!\n\n"
-        "Mujhe YouTube ka koi bhi link bhejo. Main uska Audio aur Video download karke "
-        "dono channels par upload kar dunga."
+        "Mujhe YouTube ka koi bhi link bhejo. Main uska Audio download karke MP3 Channel par upload kar dunga."
     )
 
 
@@ -198,10 +188,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
     audio_path = f"downloads/{video_id}.m4a"
-    video_path = f"downloads/{video_id}.mp4"
 
     try:
-        info = await download_pair_same_key(url, audio_path, video_path)
+        # ✅ Sirf Audio download call
+        info = await download_audio_only(url, audio_path)
         key = info["key"]
 
         await status_msg.edit_text("Uploading to MP3 Channel...")
@@ -216,49 +206,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         t_a = time.time() - t_a0
 
-        await status_msg.edit_text("Uploading to MP4 Channel...")
-        t_v0 = time.time()
-        await client.send_file(
-            entity=MP4_CHANNEL,
-            file=video_path,
-            caption=f"`{video_id}`",
-            parse_mode="markdown",
-            force_document=False,
-            supports_streaming=True,
-        )
-        t_v = time.time() - t_v0
-
+        # ✅ Audio ka data save
         await mark_uploaded(
             video_id,
             {
                 "key_suffix": key[-4:],
                 "audio_mb": info["audio_mb"],
-                "video_mb": info["video_mb"],
             },
         )
 
         if os.path.exists(audio_path):
             os.remove(audio_path)
-        if os.path.exists(video_path):
-            os.remove(video_path)
 
         await status_msg.edit_text(
             f"Success!\n\n"
             f"Video ID: `{video_id}`\n"
-            f"Key: ...{key[-4:]} (same for audio+video)\n"
+            f"Key: ...{key[-4:]}\n"
             f"Audio DL: {info['audio_mb']:.1f}MB / {info['audio_t']:.1f}s\n"
-            f"Video DL: {info['video_mb']:.1f}MB / {info['video_t']:.1f}s\n"
             f"Audio UP: {t_a:.1f}s\n"
-            f"Video UP: {t_v:.1f}s\n"
-            f"Audio uploaded to MP3 Channel\n"
-            f"Video uploaded to MP4 Channel",
+            f"Audio uploaded to MP3 Channel",
             parse_mode="Markdown",
         )
     except Exception as e:
         if os.path.exists(audio_path):
             os.remove(audio_path)
-        if os.path.exists(video_path):
-            os.remove(video_path)
         await status_msg.edit_text(
             f"Error Occurred\n\nReason:\n`{e}`",
             parse_mode="Markdown",
@@ -293,7 +264,7 @@ async def main():
     await app.start()
     await app.updater.start_polling(drop_pending_updates=True)
 
-    print("Bot is Running...")
+    print("Bot is Running (Audio Only Mode)...")
     await asyncio.Event().wait()
 
 
