@@ -3,6 +3,7 @@ import re
 import asyncio
 import time
 import aiohttp
+from datetime import datetime, timedelta
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -15,27 +16,27 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 # ==========================================
 BOT_TOKEN = "9273527108:AAEsE8CUnJUdvwHBhQOIbT_-GDLjwnMD9Ew"
 ADMIN_CHAT_ID = 7896737520
-
-# ✅ Sirf MP3 Channel
 MP3_CHANNEL = -1006098116015
 
 API_ID = 30739551
 API_HASH = "275fc5794aa002123b405b27aa74afbe"
-
-# ✅ NAYA STRING SESSION
 STRING_SESSION = "1AZWarzsBu7nmaw1ZSZcrM9xyj-pzUPry-SNYE3PuujZwt2DJgi1Mj3VCXemjr6NhcKm_uH8bbkxzhK-V6MNbExvijYGLxCJYyIX9KEaIw7fywIV_rWJa5-TVbfmPL256dWGbTECbyioQ93PE7cCHN7fmSWynfsjBtxgG7HCWXdC3EZdiO8OxjHfTbOOE4Cg8SQgWR2MtNQtDsfkX2G31scxBMt8mYTKaXItFF4zXjHuoYeX3H37Hd0q914cu6ImQH1yqgI1AEpRjsobQHlEosFA3GhluCyZL4ITtwmTBgy56OAfqsz4FxpT-VpvV5UR_8H3LoRqmmkWKnVY5ZpPLhH_CotG5CRI="
 
-# ✅ NAYI FAST API
-API_BASE = "https://api.shrutibots.in/download"
-
-# ✅ DONO API KEYS YAHAN ADD KI HAIN
-API_KEYS = [
+# ✅ MAIN API (ShrutiBots)
+MAIN_API_BASE = "https://api.shrutibots.in/download"
+MAIN_API_KEYS = [
     "ShrutiBotsEpvZq74aeatZJUTr5qmH",
     "ShrutiBotsvnbmPhokrTnecORc4gNh"
 ]
 
-# ✅ API KEY INDEX (Fallback ke liye)
-current_key_index = 0
+# ✅ BACKUP API (Sparrow)
+BACKUP_API_BASE = "https://apisparrow.site/download"
+BACKUP_API_KEY = "sparrowKiSVHxY2M1ygAzOgEmjajKcd"
+
+# API State
+current_main_key_index = 0
+using_backup = False
+backup_reset_time = None
 
 MONGODB_URI = "mongodb+srv://nikilsaxena843_db_user:3gF2wyT4IjsFt0cY@vipbot.puv6gfk.mongodb.net/?appName=vipbot"
 
@@ -44,50 +45,77 @@ if not os.path.exists("downloads"):
 
 client = None
 uploaded_col = None
-
-# ==========================================
-# 📥 QUEUE SYSTEM
-# ==========================================
 task_queue = asyncio.Queue()
 
+# ==========================================
+# 📥 HELPERS
+# ==========================================
 def extract_video_id(url):
     pattern = r"(?:v=|youtu\.be/|/embed/|/shorts/)([0-9A-Za-z_-]{11})"
     match = re.search(pattern, url)
     return match.group(1) if match else None
 
+def get_next_midnight_ist():
+    now = datetime.utcnow() + timedelta(hours=5, minutes=30)
+    tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return tomorrow
+
 # ==========================================
-# 🔧 HELPER FUNCTIONS
+# 🔧 DOWNLOADER (Returns API Info)
 # ==========================================
-async def download_file_to_disk(url, filepath):
-    global current_key_index
+async def download_file(url, filepath):
+    global current_main_key_index, using_backup, backup_reset_time
     
-    # ✅ Fallback System: Dono keys try karega
-    keys_to_try = [API_KEYS[current_key_index], API_KEYS[(current_key_index + 1) % len(API_KEYS)]]
+    # ✅ Reset backup at midnight
+    if using_backup and backup_reset_time:
+        now_ist = datetime.utcnow() + timedelta(hours=5, minutes=30)
+        if now_ist >= backup_reset_time:
+            print("🌅 Midnight IST reached! Switching back to Main API...")
+            using_backup = False
+            current_main_key_index = 0
+            backup_reset_time = None
     
+    headers = {"User-Agent": "Mozilla/5.0"}
+    
+    # Build try list
+    if using_backup:
+        keys_to_try = [("backup", BACKUP_API_BASE, BACKUP_API_KEY)]
+    else:
+        keys_to_try = []
+        for i in range(len(MAIN_API_KEYS)):
+            idx = (current_main_key_index + i) % len(MAIN_API_KEYS)
+            keys_to_try.append(("main", MAIN_API_BASE, MAIN_API_KEYS[idx]))
+        keys_to_try.append(("backup", BACKUP_API_BASE, BACKUP_API_KEY))
+
     last_error = None
-    for key in keys_to_try:
-        api_url = f"{API_BASE}?url={url}&type=audio&api_key={key}"
-        headers = {"User-Agent": "Mozilla/5.0"}
+    
+    for api_type, api_base, api_key in keys_to_try:
+        api_url = f"{api_base}?url={url}&type=audio&api_key={api_key}"
         
         try:
+            print(f"🔄 Trying {api_type.upper()} API: ...{api_key[-4:]}")
+            
             async with aiohttp.ClientSession() as session:
                 async with session.get(api_url, headers=headers, timeout=120) as resp:
-                    if resp.status == 429 or resp.status == 403:
-                        # Limit khatam, next key try karo
-                        print(f"⚠️ Key limit reached ({key[-4:]}), trying next key...")
-                        last_error = f"Limit reached for key ending {key[-4:]}"
+                    # Limit ya Auth error
+                    if resp.status in [429, 403, 401]:
+                        print(f"⚠️ {api_type.upper()} Key limit ({api_key[-4:]}), trying next...")
+                        last_error = f"{api_type} Limit"
+                        if api_type == "main":
+                            current_main_key_index = (current_main_key_index + 1) % len(MAIN_API_KEYS)
                         continue
                     
                     if resp.status != 200:
-                        raise Exception(f"API Error: HTTP {resp.status}")
+                        raise Exception(f"HTTP {resp.status}")
 
                     content_type = resp.headers.get("Content-Type", "").lower()
 
+                    # JSON link handling
                     if "application/json" in content_type:
                         data = await resp.json()
                         dl_url = data.get("download_url") or data.get("link") or data.get("url")
                         if not dl_url:
-                            raise Exception("API se download link nahi mila.")
+                            raise Exception("Link nahi mila.")
                         
                         async with session.get(dl_url, headers=headers) as file_resp:
                             if file_resp.status != 200:
@@ -98,31 +126,79 @@ async def download_file_to_disk(url, filepath):
                                     if not chunk: break
                                     f.write(chunk)
                     else:
+                        # Direct file
                         with open(filepath, "wb") as f:
                             while True:
                                 chunk = await resp.content.read(2 * 1024 * 1024)
                                 if not chunk: break
                                 f.write(chunk)
                     
-                    # Success: Current key index ko update karo (Round Robin)
-                    current_key_index = (current_key_index + 1) % len(API_KEYS)
-                    return  # ✅ Success, exit function
+                    # ✅ SUCCESS: Return API info
+                    print(f"✅ Download Success via {api_type.upper()} ({api_key[-4:]})")
+                    if api_type == "main":
+                        current_main_key_index = (current_main_key_index + 1) % len(MAIN_API_KEYS)
+                    
+                    # Return the API info for success message
+                    return {
+                        "type": "Main API" if api_type == "main" else "Backup API",
+                        "key_suffix": api_key[-4:],
+                        "is_backup": api_type == "backup"
+                    }
                     
         except Exception as e:
             last_error = str(e)
-            print(f"❌ Key {key[-4:]} failed: {e}")
+            print(f"❌ {api_type.upper()} Error: {e}")
+            if api_type == "main":
+                current_main_key_index = (current_main_key_index + 1) % len(MAIN_API_KEYS)
             continue
     
-    # Agar dono keys fail ho gayi
-    raise Exception(f"Both API keys failed. Last error: {last_error}")
+    # ✅ Switch to Backup if both main fail
+    if not using_backup:
+        print("🚨 Both Main APIs failed. Switching to BACKUP...")
+        using_backup = True
+        backup_reset_time = get_next_midnight_ist()
+        
+        api_url = f"{BACKUP_API_BASE}?url={url}&type=audio&api_key={BACKUP_API_KEY}"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(api_url, headers=headers, timeout=120) as resp:
+                    if resp.status == 200:
+                        content_type = resp.headers.get("Content-Type", "").lower()
+                        if "application/json" in content_type:
+                            data = await resp.json()
+                            dl_url = data.get("download_url") or data.get("link") or data.get("url")
+                            async with session.get(dl_url, headers=headers) as file_resp:
+                                with open(filepath, "wb") as f:
+                                    while True:
+                                        chunk = await file_resp.content.read(2 * 1024 * 1024)
+                                        if not chunk: break
+                                        f.write(chunk)
+                        else:
+                            with open(filepath, "wb") as f:
+                                while True:
+                                    chunk = await resp.content.read(2 * 1024 * 1024)
+                                    if not chunk: break
+                                    f.write(chunk)
+                        print("✅ Backup API Success!")
+                        return {
+                            "type": "Backup API",
+                            "key_suffix": BACKUP_API_KEY[-4:],
+                            "is_backup": True
+                        }
+        except Exception as e:
+            print(f"❌ Backup Error: {e}")
+    
+    raise Exception(f"All APIs failed. Last: {last_error}")
 
+# ==========================================
+# 🗄️ MONGODB
+# ==========================================
 async def is_already_uploaded(video_id):
     if uploaded_col is None: return False
     try:
         doc = await uploaded_col.find_one({"video_id": video_id})
         return doc is not None
-    except:
-        return False
+    except: return False
 
 async def mark_uploaded(video_id, meta):
     if uploaded_col is None: return
@@ -132,8 +208,7 @@ async def mark_uploaded(video_id, meta):
             {"$set": {"video_id": video_id, "uploaded_at": time.time(), "audio_mb": meta.get("audio_mb")}},
             upsert=True,
         )
-    except:
-        pass
+    except: pass
 
 async def init_mongo():
     global uploaded_col
@@ -146,22 +221,20 @@ async def init_mongo():
         await uploaded_col.create_index("video_id", unique=True)
         print("✅ MongoDB Connected")
     except Exception as e:
-        print(f"⚠️ MongoDB Failed (Running without Duplicate Check): {e}")
+        print(f"⚠️ MongoDB Failed: {e}")
 
 # ==========================================
-# ⚙️ BACKGROUND WORKER (Queue Processor)
+# ⚙️ QUEUE PROCESSOR
 # ==========================================
 async def process_queue():
     print("⚙️ Queue Worker Started...")
     while True:
         try:
             update, context, url, video_id, status_msg = await task_queue.get()
-            
-            print(f"🔄 Processing: {video_id}")
+            print(f"\n🔄 Processing: {video_id}")
             audio_path = f"downloads/{video_id}.m4a"
             
             try:
-                # 1. Duplicate Check
                 if await is_already_uploaded(video_id):
                     try:
                         await status_msg.edit_text(
@@ -174,7 +247,7 @@ async def process_queue():
                     task_queue.task_done()
                     continue
 
-                # 2. Download Status
+                # Download Status
                 try:
                     await status_msg.edit_text(
                         f"⬇️ **DOWNLOADING...**\n\n"
@@ -185,11 +258,11 @@ async def process_queue():
                 except: pass
                 
                 t0 = time.time()
-                await download_file_to_disk(url, audio_path)
+                api_info = await download_file(url, audio_path) # ✅ Captures API info
                 t_dl = time.time() - t0
                 mb_audio = os.path.getsize(audio_path) / (1024 * 1024)
 
-                # 3. Upload Status
+                # Upload Status
                 try:
                     await status_msg.edit_text(
                         f"📤 **UPLOADING...**\n\n"
@@ -201,12 +274,12 @@ async def process_queue():
                 
                 t1 = time.time()
                 
-                # ✅ RECONNECT & FLOOD WAIT HANDLER
+                # Upload with Retries
                 retries = 3
                 while retries > 0:
                     try:
                         if not client.is_connected():
-                            print("🔄 Reconnecting to Telegram...")
+                            print("🔄 Reconnecting...")
                             await client.connect()
                             await asyncio.sleep(2)
                             
@@ -218,38 +291,40 @@ async def process_queue():
                             force_document=False,
                             supports_streaming=True,
                         )
-                        break # Success, exit loop
+                        break
                     except FloodWaitError as e:
-                        print(f"FloodWait: Waiting for {e.seconds}s")
+                        print(f"FloodWait: {e.seconds}s")
                         await asyncio.sleep(e.seconds + 2)
                     except Exception as e:
                         print(f"Upload Error: {e}. Retries left: {retries-1}")
                         retries -= 1
-                        if retries == 0:
-                            raise e
+                        if retries == 0: raise e
                         await asyncio.sleep(3)
                 
                 t_up = time.time() - t1
 
-                # 4. Mark in DB
                 await mark_uploaded(video_id, {"audio_mb": mb_audio})
 
-                # 5. Premium Success Message
+                # ✅ Success Message with API Info
+                api_icon = "⚡" if api_info["is_backup"] else "🔥"
+                api_text = f"{api_icon} **API:** {api_info['type']} (`...{api_info['key_suffix']}`)"
+                
                 try:
                     await status_msg.edit_text(
                         f"✅ **SUCCESSFULLY UPLOADED!**\n\n"
                         f"🆔 **Video ID:** `{video_id}`\n"
                         f"📦 **Size:** {mb_audio:.1f} MB\n"
                         f"⚡ **DL Speed:** {t_dl:.1f}s\n"
-                        f"📤 **UP Speed:** {t_up:.1f}s\n\n"
+                        f"📤 **UP Speed:** {t_up:.1f}s\n"
+                        f"{api_text}\n\n"
                         f"🎵 **Audio channel par upload ho gaya hai!**",
                         parse_mode="Markdown",
                     )
                 except: pass
 
             except Exception as e:
-                if os.path.exists(audio_path):
-                    os.remove(audio_path)
+                print(f"❌ Final Failure: {e}")
+                if os.path.exists(audio_path): os.remove(audio_path)
                 try:
                     await status_msg.edit_text(
                         f"❌ **FAILED!**\n\n"
@@ -260,9 +335,9 @@ async def process_queue():
                 except: pass
             
             finally:
-                if os.path.exists(audio_path):
-                    os.remove(audio_path)
+                if os.path.exists(audio_path): os.remove(audio_path)
                 task_queue.task_done()
+                print("✅ Task Done. Waiting for next...\n")
                 
         except asyncio.CancelledError:
             break
@@ -284,17 +359,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     urls = re.findall(r'https?://\S+', text)
-    
-    if not urls:
-        urls = [text]
+    if not urls: urls = [text]
 
     valid_links_added = False
     added_count = 0
 
     for url in urls:
         video_id = extract_video_id(url)
-        if not video_id:
-            continue
+        if not video_id: continue
             
         valid_links_added = True
         added_count += 1
@@ -347,7 +419,7 @@ async def main():
     await app.start()
     await app.updater.start_polling(drop_pending_updates=True)
 
-    print("🚀 Bot is Running (Queue Mode Active)...")
+    print("🚀 Bot is Running (3-Level Fallback + API Info)...")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
