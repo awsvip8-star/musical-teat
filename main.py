@@ -3,7 +3,6 @@ import re
 import asyncio
 import time
 import aiohttp
-from datetime import datetime, timedelta
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -22,22 +21,12 @@ API_ID = 30739551
 API_HASH = "275fc5794aa002123b405b27aa74afbe"
 STRING_SESSION = "1AZWarzsBu7nmaw1ZSZcrM9xyj-pzUPry-SNYE3PuujZwt2DJgi1Mj3VCXemjr6NhcKm_uH8bbkxzhK-V6MNbExvijYGLxCJYyIX9KEaIw7fywIV_rWJa5-TVbfmPL256dWGbTECbyioQ93PE7cCHN7fmSWynfsjBtxgG7HCWXdC3EZdiO8OxjHfTbOOE4Cg8SQgWR2MtNQtDsfkX2G31scxBMt8mYTKaXItFF4zXjHuoYeX3H37Hd0q914cu6ImQH1yqgI1AEpRjsobQHlEosFA3GhluCyZL4ITtwmTBgy56OAfqsz4FxpT-VpvV5UR_8H3LoRqmmkWKnVY5ZpPLhH_CotG5CRI="
 
-# ✅ MAIN API (ShrutiBots)
-MAIN_API_BASE = "https://api.shrutibots.in/download"
-MAIN_API_KEYS = [
+# ✅ MAIN API CONFIG
+API_BASE = "https://api.shrutibots.in/download"
+API_KEYS = [
     "ShrutiBotsEpvZq74aeatZJUTr5qmH",  # Key 1
     "ShrutiBotsvnbmPhokrTnecORc4gNh"   # Key 2
 ]
-
-# ✅ BACKUP API (Sparrow)
-BACKUP_API_BASE = "https://apisparrow.site/download"
-BACKUP_API_KEY = "sparrowKiSVHxY2M1ygAzOgEmjajKcd"
-
-# API State Tracking
-key1_failed = False
-key2_failed = False
-backup_active = False
-reset_time = None
 
 MONGODB_URI = "mongodb+srv://nikilsaxena843_db_user:3gF2wyT4IjsFt0cY@vipbot.puv6gfk.mongodb.net/?appName=vipbot"
 
@@ -49,103 +38,59 @@ uploaded_col = None
 task_queue = asyncio.Queue()
 
 # ==========================================
-# 📥 HELPERS & MIDNIGHT RESET LOGIC
+# 📥 HELPERS
 # ==========================================
 def extract_video_id(url):
     pattern = r"(?:v=|youtu\.be/|/embed/|/shorts/)([0-9A-Za-z_-]{11})"
     match = re.search(pattern, url)
     return match.group(1) if match else None
 
-def check_midnight_reset():
-    """Midnight IST ke baad sab reset kar dega"""
-    global key1_failed, key2_failed, backup_active, reset_time
-    
-    if not backup_active:
-        return
-        
-    now_ist = datetime.utcnow() + timedelta(hours=5, minutes=30)
-    if reset_time and now_ist >= reset_time:
-        print("🌅 Midnight IST reached! Resetting all API limits...")
-        key1_failed = False
-        key2_failed = False
-        backup_active = False
-        reset_time = None
-        print("✅ All APIs reset to Main Key 1")
-
-def set_backup_mode():
-    """Backup mode activate karta hai aur reset time set karta hai"""
-    global backup_active, reset_time
-    backup_active = True
-    now_ist = datetime.utcnow() + timedelta(hours=5, minutes=30)
-    reset_time = now_ist.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    print(f"🚨 Backup API Activated! Will reset at {reset_time.strftime('%Y-%m-%d %H:%M')} IST")
-
 # ==========================================
-# 🔧 DOWNLOADER (Strict Priority Order)
+# 🔧 DOWNLOADER (Key 1 -> Key 2 -> Fail)
 # ==========================================
 async def download_file(url, filepath):
-    global key1_failed, key2_failed, backup_active
-    
-    # Check midnight reset before anything
-    check_midnight_reset()
-    
     headers = {"User-Agent": "Mozilla/5.0"}
-    last_error = "No API responded"
-    
-    # Build exact priority list based on current state
-    keys_to_try = []
-    
-    if not key1_failed:
-        keys_to_try.append(("Main Key 1", MAIN_API_BASE, MAIN_API_KEYS[0], 1))
-    if not key2_failed:
-        keys_to_try.append(("Main Key 2", MAIN_API_BASE, MAIN_API_KEYS[1], 2))
-    if not backup_active or key1_failed and key2_failed:
-        keys_to_try.append(("Backup API", BACKUP_API_BASE, BACKUP_API_KEY, 3))
-    
-    # Ensure Backup is always the last fallback if we haven't tried it yet
-    if not any(k[3] == 3 for k in keys_to_try):
-        keys_to_try.append(("Backup API", BACKUP_API_BASE, BACKUP_API_KEY, 3))
+    error_details = []
 
-    for api_name, api_base, api_key, level in keys_to_try:
-        api_url = f"{api_base}?url={url}&type=audio&api_key={api_key}"
+    for i, api_key in enumerate(API_KEYS, 1):
+        api_url = f"{API_BASE}?url={url}&type=audio&api_key={api_key}"
         
         try:
-            print(f"🔄 Trying {api_name}: ...{api_key[-4:]}")
+            print(f"🔄 Trying Main Key {i} (...{api_key[-4:]})")
             
             async with aiohttp.ClientSession() as session:
                 async with session.get(api_url, headers=headers, timeout=120) as resp:
-                    # Limit ya Auth error (Key dead)
-                    if resp.status in [429, 403, 401]:
-                        print(f"⚠️ {api_name} limit reached ({api_key[-4:]})")
-                        last_error = f"{api_name} limit reached"
-                        
-                        if level == 1: key1_failed = True
-                        elif level == 2: key2_failed = True
-                        elif level == 3: backup_active = True
-                        continue
                     
+                    # Agar status 200 nahi hai (429, 403, 500 etc.)
                     if resp.status != 200:
-                        raise Exception(f"HTTP {resp.status}")
-
+                        error_details.append(f"Key {i}: HTTP {resp.status}")
+                        print(f"⚠️ Key {i} Failed: HTTP {resp.status}")
+                        continue  # Next key try karo
+                    
                     content_type = resp.headers.get("Content-Type", "").lower()
 
                     # JSON link handling
                     if "application/json" in content_type:
-                        data = await resp.json()
-                        dl_url = data.get("download_url") or data.get("link") or data.get("url")
-                        if not dl_url:
-                            raise Exception("Link nahi mila.")
+                        try:
+                            data = await resp.json()
+                            dl_url = data.get("download_url") or data.get("link") or data.get("url")
+                            if not dl_url:
+                                raise Exception("No link in JSON")
+                        except Exception as e:
+                            error_details.append(f"Key {i}: JSON Error ({str(e)[:20]})")
+                            continue
                         
                         async with session.get(dl_url, headers=headers) as file_resp:
                             if file_resp.status != 200:
-                                raise Exception(f"File Download Failed: {file_resp.status}")
+                                error_details.append(f"Key {i}: File DL Error ({file_resp.status})")
+                                continue
                             with open(filepath, "wb") as f:
                                 while True:
                                     chunk = await file_resp.content.read(2 * 1024 * 1024)
                                     if not chunk: break
                                     f.write(chunk)
                     else:
-                        # Direct file
+                        # Direct File
                         with open(filepath, "wb") as f:
                             while True:
                                 chunk = await resp.content.read(2 * 1024 * 1024)
@@ -153,29 +98,20 @@ async def download_file(url, filepath):
                                 f.write(chunk)
                     
                     # ✅ Success
-                    print(f"✅ Download Success via {api_name} ({api_key[-4:]})")
-                    
-                    # Agar Backup pe aagaye hain to backup mode set karo
-                    if level == 3:
-                        set_backup_mode()
-                        
+                    print(f"✅ Download Success via Key {i}")
                     return {
-                        "type": api_name,
-                        "key_suffix": api_key[-4:],
-                        "is_backup": level == 3
+                        "type": f"Main Key {i}",
+                        "key_suffix": api_key[-4:]
                     }
                     
         except Exception as e:
-            last_error = str(e)
-            print(f"❌ {api_name} Error: {e}")
-            if level == 1: key1_failed = True
-            elif level == 2: key2_failed = True
+            error_details.append(f"Key {i}: {str(e)[:30]}")
+            print(f"❌ Key {i} Exception: {e}")
             continue
     
-    # Agar yahan aaye matlab sab fail ho gaye
-    # (Agar backup bhi fail hua toh backup mode set kardo taaki next time seedha wahi try ho)
-    set_backup_mode()
-    raise Exception(f"All APIs failed. Last: {last_error}")
+    # Agar dono fail ho gaye
+    final_reason = " | ".join(error_details)
+    raise Exception(f"{final_reason}")
 
 # ==========================================
 # 🗄️ MONGODB
@@ -293,9 +229,6 @@ async def process_queue():
                 await mark_uploaded(video_id, {"audio_mb": mb_audio})
 
                 # ✅ Success Message with API Info
-                api_icon = "⚡" if api_info["is_backup"] else "🔥"
-                api_text = f"{api_icon} **API:** {api_info['type']} (`...{api_info['key_suffix']}`)"
-                
                 try:
                     await status_msg.edit_text(
                         f"✅ **SUCCESSFULLY UPLOADED!**\n\n"
@@ -303,7 +236,7 @@ async def process_queue():
                         f"📦 **Size:** {mb_audio:.1f} MB\n"
                         f"⚡ **DL Speed:** {t_dl:.1f}s\n"
                         f"📤 **UP Speed:** {t_up:.1f}s\n"
-                        f"{api_text}\n\n"
+                        f"🔥 **API:** {api_info['type']} (`...{api_info['key_suffix']}`)\n\n"
                         f"🎵 **Audio channel par upload ho gaya hai!**",
                         parse_mode="Markdown",
                     )
@@ -316,7 +249,7 @@ async def process_queue():
                     await status_msg.edit_text(
                         f"❌ **FAILED!**\n\n"
                         f"🆔 **ID:** `{video_id}`\n"
-                        f"⚠️ **Reason:**\n`{str(e)[:60]}`", 
+                        f"⚠️ **Reason:**\n`{str(e)[:100]}`", 
                         parse_mode="Markdown"
                     )
                 except: pass
@@ -406,7 +339,7 @@ async def main():
     await app.start()
     await app.updater.start_polling(drop_pending_updates=True)
 
-    print("🚀 Bot is Running (Strict Priority + Midnight Reset)...")
+    print("🚀 Bot is Running (2-Key Strict Fallback)...")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
