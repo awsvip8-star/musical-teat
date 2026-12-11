@@ -21,7 +21,7 @@ API_ID = 30739551
 API_HASH = "275fc5794aa002123b405b27aa74afbe"
 STRING_SESSION = "1AZWarzsBu7nmaw1ZSZcrM9xyj-pzUPry-SNYE3PuujZwt2DJgi1Mj3VCXemjr6NhcKm_uH8bbkxzhK-V6MNbExvijYGLxCJYyIX9KEaIw7fywIV_rWJa5-TVbfmPL256dWGbTECbyioQ93PE7cCHN7fmSWynfsjBtxgG7HCWXdC3EZdiO8OxjHfTbOOE4Cg8SQgWR2MtNQtDsfkX2G31scxBMt8mYTKaXItFF4zXjHuoYeX3H37Hd0q914cu6ImQH1yqgI1AEpRjsobQHlEosFA3GhluCyZL4ITtwmTBgy56OAfqsz4FxpT-VpvV5UR_8H3LoRqmmkWKnVY5ZpPLhH_CotG5CRI="
 
-# ✅ MAIN API CONFIG
+# ✅ 2 MAIN API KEYS
 API_BASE = "https://api.shrutibots.in/download"
 API_KEYS = [
     "ShrutiBotsEpvZq74aeatZJUTr5qmH",  # Key 1
@@ -61,15 +61,13 @@ async def download_file(url, filepath):
             async with aiohttp.ClientSession() as session:
                 async with session.get(api_url, headers=headers, timeout=120) as resp:
                     
-                    # Agar status 200 nahi hai (429, 403, 500 etc.)
                     if resp.status != 200:
                         error_details.append(f"Key {i}: HTTP {resp.status}")
                         print(f"⚠️ Key {i} Failed: HTTP {resp.status}")
-                        continue  # Next key try karo
+                        continue
                     
                     content_type = resp.headers.get("Content-Type", "").lower()
 
-                    # JSON link handling
                     if "application/json" in content_type:
                         try:
                             data = await resp.json()
@@ -77,7 +75,7 @@ async def download_file(url, filepath):
                             if not dl_url:
                                 raise Exception("No link in JSON")
                         except Exception as e:
-                            error_details.append(f"Key {i}: JSON Error ({str(e)[:20]})")
+                            error_details.append(f"Key {i}: JSON Error")
                             continue
                         
                         async with session.get(dl_url, headers=headers) as file_resp:
@@ -90,26 +88,20 @@ async def download_file(url, filepath):
                                     if not chunk: break
                                     f.write(chunk)
                     else:
-                        # Direct File
                         with open(filepath, "wb") as f:
                             while True:
                                 chunk = await resp.content.read(2 * 1024 * 1024)
                                 if not chunk: break
                                 f.write(chunk)
                     
-                    # ✅ Success
                     print(f"✅ Download Success via Key {i}")
-                    return {
-                        "type": f"Main Key {i}",
-                        "key_suffix": api_key[-4:]
-                    }
+                    return {"type": f"Main Key {i}", "key_suffix": api_key[-4:]}
                     
         except Exception as e:
             error_details.append(f"Key {i}: {str(e)[:30]}")
             print(f"❌ Key {i} Exception: {e}")
             continue
     
-    # Agar dono fail ho gaye
     final_reason = " | ".join(error_details)
     raise Exception(f"{final_reason}")
 
@@ -170,7 +162,6 @@ async def process_queue():
                     task_queue.task_done()
                     continue
 
-                # Download Status
                 try:
                     await status_msg.edit_text(
                         f"⬇️ **DOWNLOADING...**\n\n"
@@ -185,7 +176,6 @@ async def process_queue():
                 t_dl = time.time() - t0
                 mb_audio = os.path.getsize(audio_path) / (1024 * 1024)
 
-                # Upload Status
                 try:
                     await status_msg.edit_text(
                         f"📤 **UPLOADING...**\n\n"
@@ -197,7 +187,6 @@ async def process_queue():
                 
                 t1 = time.time()
                 
-                # Upload with Retries
                 retries = 3
                 while retries > 0:
                     try:
@@ -228,7 +217,6 @@ async def process_queue():
 
                 await mark_uploaded(video_id, {"audio_mb": mb_audio})
 
-                # ✅ Success Message with API Info
                 try:
                     await status_msg.edit_text(
                         f"✅ **SUCCESSFULLY UPLOADED!**\n\n"
@@ -339,7 +327,7 @@ async def main():
     await app.start()
     await app.updater.start_polling(drop_pending_updates=True)
 
-    print("🚀 Bot is Running (2-Key Strict Fallback)...")
+    print("🚀 Bot is Running...")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
